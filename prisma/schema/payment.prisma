@@ -1,0 +1,32 @@
+model Payment {
+  id              String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  donationId      String        @db.Uuid
+  
+  // Referensi ke Midtrans
+  orderId         String        @unique // Format biasanya: "DON-123456"
+  transactionId   String?       @unique // ID asli dari sistem Midtrans setelah bayar
+  
+  amount          Decimal       @db.Decimal(19, 2)
+  status          PaymentStatus @default(PENDING)
+  
+  // Detail Teknis Midtrans
+  gateway         String        @default("MIDTRANS")
+  paymentType     String?       
+  issuer          String?       
+  snapToken       String?       @db.Text
+  
+  vaNumber        String?       
+  expiryTime      DateTime?
+  settlementTime  DateTime?     
+  
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  // Relasi
+  donation        Donation      @relation(fields: [donationId], references: [id], onDelete: Cascade)
+
+  @@index([donationId])
+  @@index([status])
+
+  @@map("payments")
+}

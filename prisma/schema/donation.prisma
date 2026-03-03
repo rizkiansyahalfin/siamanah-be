@@ -1,0 +1,28 @@
+model Donation {
+  id            String        @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  orderId       String        @unique
+  amount        Decimal       @db.Decimal(19, 2)
+  uniqueCode    Int           @default(0)
+  totalPaid     Decimal       @db.Decimal(19, 2)
+  status        PaymentStatus @default(PENDING)
+  paymentMethod String?
+  paymentProof  String?
+  paidAt        DateTime?
+  isAnonymous   Boolean       @default(false)
+  donorMessage  String?
+  guestName     String?
+  guestEmail    String?
+  guestPhone    String?
+  campaignId    String        @db.Uuid
+  donorId       String?       @db.Uuid
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @default(now()) @updatedAt
+  campaign      Campaign      @relation(fields: [campaignId], references: [id])
+  donor         User?         @relation(fields: [donorId], references: [id])
+  payment       Payment[]
+
+  @@index([campaignId, status])
+  @@index([donorId])
+  @@index([createdAt])
+  @@map("donations")
+}

@@ -1,0 +1,46 @@
+model Campaign {
+  id               String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  slug             String           @unique
+  title            String
+  description      String
+  shortDescription String?          @db.VarChar(255)
+  targetAmount     Decimal          @db.Decimal(19, 2)
+  currentAmount    Decimal          @default(0) @db.Decimal(19, 2)
+  donorCount       Int              @default(0)
+  imageUrl         String?
+  imageId          String?
+  gallery          Json?
+  endDate          DateTime
+  status           CampaignStatus   @default(DRAFT)
+  archivedAt       DateTime?
+  archiveReason    String?
+  adminNote        String?
+  fundraiserId     String           @db.Uuid
+  categoryId       String           @db.Uuid
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @default(now()) @updatedAt
+  deletedAt        DateTime?
+  approvedBy       String?
+  approvedAt       DateTime?
+
+  fundraiser       User             @relation(fields: [fundraiserId], references: [id])
+  updates          CampaignUpdate[]
+  donations        Donation[]
+  category         Category         @relation(fields: [categoryId], references: [id])
+
+  @@index([status, endDate])
+  @@index([fundraiserId])
+  @@index([categoryId])
+  @@map("campaigns")
+}
+
+model CampaignUpdate {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  title      String
+  content    String
+  campaignId String   @db.Uuid
+  createdAt  DateTime @default(now())
+  campaign   Campaign @relation(fields: [campaignId], references: [id])
+
+  @@map("campaign_updates")
+}

@@ -1,0 +1,377 @@
+# 🔎 Production Integration Audit – Fundraising Platform
+
+Full-stack audit of `fundraising-be` and `fundraising-fe` across all critical integration flows. Every finding below is based on actual code analysis — no assumptions.
+
+---
+
+## User Review Required
+
+> [!CAUTION]
+> **15+ critical issues found.** Some are blocking for production (security, broken auth flow, missing middleware). The fixes below are ordered by severity and grouped per-component.
+
+> [!WARNING]
+> **Secret Exposure:** The [.env](file:///d:/fundraising-fe/.env) contains `JWT_SECRET='123456'` and production API keys for Midtrans, Brevo, Cloudinary, and Firebase. These MUST be rotated before staging/production.
+
+---
+
+## 1️⃣ Real Mapping Table
+
+| Feature | FE Call | BE Route | Auth | External | Status |
+|---------|---------|----------|------|----------|--------|
+| List Campaigns | `GET /api/v1/campaigns` | [campaign.route.ts](file:///d:/fundraising-be/src/modules/campaign/campaign.route.ts#L44) | ❌ None | Cloudinary imgs | ⚠️ Default filter `PENDING_REVIEW` instead of `ACTIVE` |
+| Campaign Detail | `GET /api/v1/campaigns/:id` | [campaign.route.ts](file:///d:/fundraising-be/src/modules/campaign/campaign.route.ts#L46) | ❌ None | Cloudinary imgs | ✅ Works |
+| Create Campaign | `POST /api/v1/campaigns` | [campaign.route.ts](file:///d:/fundraising-be/src/modules/campaign/campaign.route.ts#L48) | ✅ [authenticate](file:///d:/fundraising-be/src/middlewares/auth.middleware.ts#6-37) | Cloudinary upload | ⚠️ No [roleGuard](file:///d:/fundraising-be/src/middlewares/role.middleware.ts#5-66) — any user can create |
+| Guest Donation | `POST /api/v1/payment` | [payment.route.ts](file:///d:/fundraising-be/src/modules/payment/payment.route.ts#L14) | ❌ None | Midtrans Snap | ⚠️ Works but FE uses wrong axios instance |
+| Auth Donation | `POST /api/v1/payment` | Same as above | ❌ None | Midtrans Snap | ⚠️ `userId` from `req.user?.id` but no middleware sets it |
+| Auth Login | `POST /api/v1/auth/login` | [auth.routes.ts](file:///d:/fundraising-be/src/modules/auth/auth.routes.ts#L15) | ❌ Public | Brevo (OTP) | ✅ Works |
+| Google Login | `POST /api/v1/auth/google-login` | [auth.routes.ts](file:///d:/fundraising-be/src/modules/auth/auth.routes.ts#L22) | ❌ Public | Firebase Admin | ✅ Works |
+| Register | `POST /api/v1/auth/register` | [auth.routes.ts](file:///d:/fundraising-be/src/modules/auth/auth.routes.ts#L16) | ❌ Public | Brevo (OTP email) | ✅ Works |
+| Verify OTP | `POST /api/v1/auth/verify-otp` | [auth.routes.ts](file:///d:/fundraising-be/src/modules/auth/auth.routes.ts#L17) | ❌ Public | – | ✅ Works |
+| Refresh Token | `POST /api/v1/auth/refresh-token` | [auth.routes.ts](file:///d:/fundraising-be/src/modules/auth/auth.routes.ts#L21) | ❌ Public | – | ✅ Works |
+| Get Me | `GET /api/v1/auth/me` | [auth.routes.ts](file:///d:/fundraising-be/src/modules/auth/auth.routes.ts#L26) | ✅ [authenticate](file:///d:/fundraising-be/src/middlewares/auth.middleware.ts#6-37) | – | ✅ Works |
+| Webhook (Midtrans) | N/A (server-to-server) | `POST /api/v1/payment/webhook` | ❌ None | Midtrans signature | ⚠️ Missing idempotency guard |
+| Payment Status | `GET /api/v1/payment/status/:orderId` | [payment.route.ts](file:///d:/fundraising-be/src/modules/payment/payment.route.ts#L18) | ❌ None | – | ⚠️ Anyone can query any orderId |
+| Get All Donations | `GET /api/v1/donations` | [donation.route.ts](file:///d:/fundraising-be/src/modules/donation/donation.route.ts#L14) | ❌ None | – | 🔴 **Leaks all donations publicly** |
+| My Donations | `GET /api/v1/donations/my-donations` | [donation.route.ts](file:///d:/fundraising-be/src/modules/donation/donation.route.ts#L15) | ❌ None | – | 🔴 **No auth — always returns 401 from controller** |
+| Update Donation | `PUT /api/v1/donations/:id` | [donation.route.ts](file:///d:/fundraising-be/src/modules/donation/donation.route.ts#L18) | ❌ None | – | 🔴 **Anyone can modify any donation** |
+| Delete Donation | `DELETE /api/v1/donations/:id` | [donation.route.ts](file:///d:/fundraising-be/src/modules/donation/donation.route.ts#L19) | ❌ None | – | 🔴 **Anyone can delete any donation** |
+| Subscription Plans | `GET /api/v1/subscriptions/plans` | [subscription.route.ts](file:///d:/fundraising-be/src/modules/subscription/subscription.route.ts#L8) | ❌ None | – | ✅ Works |
+| Create Subscription | `POST /api/v1/subscriptions` | [subscription.route.ts](file:///d:/fundraising-be/src/modules/subscription/subscription.route.ts#L29) | ❌ None | – | 🔴 **No [authenticate](file:///d:/fundraising-be/src/middlewares/auth.middleware.ts#6-37) middleware — `req.user` always null** |
+| My Subscription | `GET /api/v1/subscriptions/me` | [subscription.route.ts](file:///d:/fundraising-be/src/modules/subscription/subscription.route.ts#L92) | ❌ None | – | 🔴 **Same problem — always 401** |
+
+---
+
+## 2️⃣ Risk Analysis
+
+### 🔴 CRITICAL Risks
+
+| # | Risk | Affected File | Impact |
+|---|------|---------------|--------|
+| R1 | **All donation routes unprotected** — `GET /`, `GET /my-donations`, `PUT /:id`, `DELETE /:id` have NO auth middleware | [donation.route.ts](file:///d:/fundraising-be/src/modules/donation/donation.route.ts) | Anyone can list, modify, or delete any donation |
+| R2 | **Subscription routes unprotected** — `POST /` and `GET /me` read `req.user?.id` but no [authenticate](file:///d:/fundraising-be/src/middlewares/auth.middleware.ts#6-37) middleware is applied | [subscription.route.ts](file:///d:/fundraising-be/src/modules/subscription/subscription.route.ts) | Always returns 401 or null user |
+| R3 | **FE services use wrong axios instance** — [donation.service.ts](file:///d:/fundraising-fe/src/services/donation.service.ts), [payment.service.ts](file:///d:/fundraising-fe/src/services/payment.service.ts), [campaign.public.ts](file:///d:/fundraising-fe/src/services/campaign.public.ts) import from `@/lib/api` (no auth interceptor), while auth API uses `@/lib/axios` (with interceptor) | [api.ts](file:///d:/fundraising-fe/src/lib/api.ts) vs [axios.ts](file:///d:/fundraising-fe/src/lib/axios.ts) | Authenticated users' donations never send JWT; refresh token flow doesn't apply |
+| R4 | **Two different `VITE_API_*` env vars** — [lib/axios.ts](file:///d:/fundraising-fe/src/lib/axios.ts) uses `VITE_API_URL` (set in .env), [lib/api.ts](file:///d:/fundraising-fe/src/lib/api.ts) uses `VITE_API_BASE_URL` (NOT set in .env, falls back to `localhost:3000`) | [.env](file:///d:/fundraising-fe/.env) | API calls go to different base URLs depending on which axios instance is used |
+| R5 | **JWT_SECRET = '123456'**  — trivially guessable; any attacker can forge valid tokens | [.env](file:///d:/fundraising-be/.env#L6) | Complete auth bypass |
+
+### 🟡 HIGH Risks
+
+| # | Risk | Affected File | Impact |
+|---|------|---------------|--------|
+| R6 | **Webhook has no idempotency guard** — [updatePaymentStatus](file:///d:/fundraising-be/src/modules/payment/payment.repo.ts#88-114) will overwrite a `PAID` donation back to `PENDING` if Midtrans replays | [payment.service.ts](file:///d:/fundraising-be/src/modules/payment/payment.service.ts#L76-L126) | Double-process or status regression |
+| R7 | **Duplicate donation creation paths** — [donation.service.ts](file:///d:/fundraising-fe/src/services/donation.service.ts) creates donations separately from [payment.service.ts](file:///d:/fundraising-fe/src/services/payment.service.ts) (different orderId formats: `INV-*` vs `DON-*`) | [donation.service.ts](file:///d:/fundraising-be/src/modules/donation/donation.service.ts) + [payment.service.ts](file:///d:/fundraising-be/src/modules/payment/payment.service.ts) | Orphan donations without payment records, or dual records |
+| R8 | **Campaign [getAllCampaigns](file:///d:/fundraising-be/src/modules/campaign/campaign.service.ts#75-116) defaults to `PENDING_REVIEW`** when no status filter — public listing shows only pending campaigns instead of `ACTIVE` | [campaign.service.ts](file:///d:/fundraising-be/src/modules/campaign/campaign.service.ts#L100) | Users see unapproved campaigns; `ACTIVE` campaigns hidden |
+| R9 | **Midtrans callback URLs hardcoded** to `http://localhost:5173` — breaks in staging/production | [midtrans.service.ts](file:///d:/fundraising-be/src/modules/payment/midtrans.service.ts#L35-L39) | Payment redirect fails in deployed environments |
+| R10 | **Mock code still present** in FE auth/services — imports [mock.auth.ts](file:///d:/fundraising-fe/src/features/auth/mock.auth.ts), [mock.campaigns.ts](file:///d:/fundraising-fe/src/services/mock.campaigns.ts), [mock.donations.ts](file:///d:/fundraising-fe/src/services/mock.donations.ts). While guarded by `VITE_ENABLE_MOCKS=false`, the dynamic `import()` approach with `mock.auth` inside [login()](file:///d:/fundraising-fe/src/features/auth/api.ts#95-130) and [getCurrentUser()](file:///d:/fundraising-fe/src/features/auth/api.ts#262-281) means mock modules are always bundled | [api.ts (auth)](file:///d:/fundraising-fe/src/features/auth/api.ts#L98), [donation.service.ts](file:///d:/fundraising-fe/src/services/donation.service.ts), [payment.service.ts](file:///d:/fundraising-fe/src/services/payment.service.ts), [campaign.public.ts](file:///d:/fundraising-fe/src/services/campaign.public.ts) | Bundle bloat; potential mock leakage if env misconfigured |
+
+### 🟠 MEDIUM Risks
+
+| # | Risk | Affected File | Impact |
+|---|------|---------------|--------|
+| R11 | **Subscription `userId @unique`** conflicts with `User.subscription: Subscription[]` — only 1 subscription per user ever allowed, but User model suggests array | [subscription.prisma](file:///d:/fundraising-be/prisma/schema/subscription.prisma) vs [user.prisma](file:///d:/fundraising-be/prisma/schema/user.prisma#L21) | Upsert will overwrite history; no subscription history tracking |
+| R12 | **No `optionalAuth` middleware** — payment `POST /` reads `req.user?.id` but has no middleware. For authenticated users, token is never decoded | [payment.route.ts](file:///d:/fundraising-be/src/modules/payment/payment.route.ts#L14) | Logged-in users' donations always treated as guest (`donorId = null`) |
+| R13 | **`FRONTEND_URL` not in [.env](file:///d:/fundraising-fe/.env)** — [config/env.ts](file:///d:/fundraising-be/src/config/env.ts) requires it via Zod but defaults to `http://localhost:5173`. [utils/env.ts](file:///d:/fundraising-be/src/utils/env.ts) doesn't define it. Inconsistent config sources | [config/env.ts](file:///d:/fundraising-be/src/config/env.ts) vs [utils/env.ts](file:///d:/fundraising-be/src/utils/env.ts) | Two env config systems importing differently across modules |
+| R14 | **Campaign creation defaults to `PENDING_REVIEW`** (correct for moderation) but no [roleGuard](file:///d:/fundraising-be/src/middlewares/role.middleware.ts#5-66) restricts creation. Any DONOR role user can create campaigns | [campaign.route.ts](file:///d:/fundraising-be/src/modules/campaign/campaign.route.ts#L48) | Feature access violation |
+| R15 | **`orderId` in Donation not indexed** despite webhook lookups. Payment has `@@index` on `orderId` but Donation.orderId only has `@unique` | [donation.prisma](file:///d:/fundraising-be/prisma/schema/donation.prisma) | OK for uniqueness; `@unique` already creates index |
+
+---
+
+## 3️⃣ Proposed Changes (File-Level)
+
+### Backend – Middleware & Security
+
+---
+
+#### [MODIFY] [auth.middleware.ts](file:///d:/fundraising-be/src/middlewares/auth.middleware.ts)
+- **Add `optionalAuth` middleware** that decodes JWT if present but doesn't reject unauthenticated requests
+- Used for routes like `POST /api/v1/payment` and `POST /api/v1/donations` where guests can also access
+
+```diff
++export const optionalAuth = (req: Request, _res: Response, next: NextFunction) => {
++    const authHeader = req.headers.authorization;
++    if (!authHeader) return next();
++    
++    const token = authHeader.split(' ')[1];
++    if (!token) return next();
++    
++    try {
++        const payload = jwt.verify(token, config.JWT_SECRET!) as { id: string; role: string; isPro: boolean };
++        req.user = payload;
++    } catch { /* ignore invalid tokens for optional auth */ }
++    next();
++};
+```
+
+---
+
+#### [MODIFY] [donation.route.ts](file:///d:/fundraising-be/src/modules/donation/donation.route.ts)
+- Add [authenticate](file:///d:/fundraising-be/src/middlewares/auth.middleware.ts#6-37) to `GET /my-donations`, `PUT /:id`, `DELETE /:id`
+- Add `optionalAuth` to `POST /` (guest + authenticated)
+- Keep `GET /` and `GET /payment-methods` public
+
+```diff
++import { authenticate } from "../../middlewares/auth.middleware";
++import { optionalAuth } from "../../middlewares/auth.middleware";
+
+ router.get("/payment-methods", donationController.getPaymentMethods)
+ router.get("/", donationController.getAll)
+-router.get("/my-donations", donationController.getMyDonations)
+-router.post("/", donationController.create)
++router.get("/my-donations", authenticate, donationController.getMyDonations)
++router.post("/", optionalAuth, donationController.create)
+ router.get("/:id", donationController.getDetail)
+-router.put("/:id", donationController.update)
+-router.delete("/:id", donationController.delete)
++router.put("/:id", authenticate, donationController.update)
++router.delete("/:id", authenticate, donationController.delete)
+```
+
+---
+
+#### [MODIFY] [payment.route.ts](file:///d:/fundraising-be/src/modules/payment/payment.route.ts)
+- Add `optionalAuth` to `POST /` so logged-in users' `req.user.id` is decoded
+
+```diff
++import { optionalAuth } from "../../middlewares/auth.middleware";
+
+-router.post("/", controller.createPayment);
++router.post("/", optionalAuth, controller.createPayment);
+```
+
+---
+
+#### [MODIFY] [payment.service.ts](file:///d:/fundraising-be/src/modules/payment/payment.service.ts)
+- **Add idempotency guard** to webhook: skip if current status is already terminal (`PAID`, `FAILED`, `EXPIRED`, `REFUNDED`)
+
+```diff
+ async processWebhook(payload: MidtransWebhookPayload) {
+     // ... signature verification ...
+
++    // Idempotency: check current payment status before updating
++    const existingPayment = await this.paymentRepo.findByOrderId(order_id);
++    if (existingPayment && ['PAID', 'REFUNDED'].includes(existingPayment.status)) {
++        return { orderId: order_id, status: existingPayment.status, skipped: true };
++    }
++
+     // ... status mapping & update ...
+ }
+```
+
+---
+
+#### [MODIFY] [midtrans.service.ts](file:///d:/fundraising-be/src/modules/payment/midtrans.service.ts)
+- Use env variable for callback URLs instead of hardcoded localhost
+
+```diff
++import { env } from '../../config/env';
+
+ callbacks: {
+-    finish: 'http://localhost:5173/payment/success',
+-    error: 'http://localhost:5173/payment/failed',
+-    unfinish: 'http://localhost:5173/payment/pending'
++    finish: `${env.FRONTEND_URL}/payment/success`,
++    error: `${env.FRONTEND_URL}/payment/failed`,
++    unfinish: `${env.FRONTEND_URL}/payment/pending`
+ },
+```
+
+---
+
+#### [MODIFY] [campaign.service.ts](file:///d:/fundraising-be/src/modules/campaign/campaign.service.ts)
+- Fix default status filter from `PENDING_REVIEW` to `ACTIVE` for public campaign listing
+
+```diff
+     if (filter.status) {
+         where.status = filter.status;
+     } else {
+-        where.status = 'PENDING_REVIEW';
++        where.status = 'ACTIVE';
+     }
+```
+
+---
+
+#### [MODIFY] [campaign.route.ts](file:///d:/fundraising-be/src/modules/campaign/campaign.route.ts)
+- Add [roleGuard(UserRole.FUNDRAISER, UserRole.ADMIN)](file:///d:/fundraising-be/src/middlewares/role.middleware.ts#5-66) to campaign creation
+
+```diff
+-router.post("/", authenticate, upload.single("image"), controller.create);
++router.post("/", authenticate, roleGuard(UserRole.FUNDRAISER, UserRole.ADMIN), upload.single("image"), controller.create);
+```
+
+---
+
+#### [MODIFY] [subscription.route.ts](file:///d:/fundraising-be/src/modules/subscription/subscription.route.ts)
+- Add [authenticate](file:///d:/fundraising-be/src/middlewares/auth.middleware.ts#6-37) middleware to protected routes
+
+```diff
++import { authenticate } from "../../middlewares/auth.middleware";
+
+ router.get("/plans", async (_req, res) => { ... }); // Keep public
+
+-router.post("/", async (req, res) => { ... });
++router.post("/", authenticate, async (req, res) => { ... });
+
+-router.get("/me", async (req, res) => { ... });
++router.get("/me", authenticate, async (req, res) => { ... });
+```
+
+---
+
+### Backend – Environment & Config
+
+---
+
+#### [MODIFY] [.env](file:///d:/fundraising-be/.env)
+
+> [!CAUTION]
+> `JWT_SECRET='123456'` must be changed to a cryptographically secure random string (min 32 chars). All API keys should be rotated if this repo has been public.
+
+- Add `FRONTEND_URL=http://localhost:5173`
+- Change `JWT_SECRET` to a secure value
+
+---
+
+### Frontend – Axios & Services
+
+---
+
+#### [MODIFY] [api.ts](file:///d:/fundraising-fe/src/lib/api.ts)
+- **Remove this duplicate axios instance entirely**, or update all services to import from `@/lib/axios` instead (which has the refresh interceptor)
+
+**Recommended approach**: Update all service files to import from `@/lib/axios`:
+
+#### [MODIFY] [donation.service.ts](file:///d:/fundraising-fe/src/services/donation.service.ts)
+```diff
+-import api from "@/lib/api";
++import { api } from "@/lib/axios";
+```
+
+#### [MODIFY] [payment.service.ts](file:///d:/fundraising-fe/src/services/payment.service.ts)
+```diff
+-import api from "@/lib/api";
++import { api } from "@/lib/axios";
+```
+
+#### [MODIFY] [campaign.public.ts](file:///d:/fundraising-fe/src/services/campaign.public.ts)
+```diff
+-import api from "@/lib/api";
++import { api } from "@/lib/axios";
+```
+
+---
+
+#### [MODIFY] [.env](file:///d:/fundraising-fe/.env)
+- Add `VITE_MIDTRANS_CLIENT_KEY` for Snap script
+- Ensure `VITE_API_URL` is the single source of truth
+
+```diff
+ VITE_API_URL=http://localhost:3000/
+ VITE_ENABLE_MOCKS=false
++VITE_MIDTRANS_CLIENT_KEY=Mid-client-h70uqgpE-nr0C1z-
+```
+
+---
+
+#### [MODIFY] [axios.ts](file:///d:/fundraising-fe/src/lib/axios.ts)
+- **Critical fix**: Skip refresh token flow for guest-facing endpoints to prevent redirect loops when guest makes donation
+
+The current interceptor already handles this well — it skips `/auth/me` 401s. But it should also skip when there's **no token at all** (guest flow):
+
+```diff
+ // Request interceptor
+ (config: InternalAxiosRequestConfig) => {
+     const token = localStorage.getItem("access_token");
+-    if (token) {
++    if (token && token !== "null") {
+         config.headers.Authorization = `Bearer ${token}`;
+     }
+     return config;
+ },
+```
+
+---
+
+### Frontend – Mock Cleanup (Optional but Recommended)
+
+---
+
+Files with mock fallback code that should be cleaned for production:
+
+| File | Mock Import | Guard |
+|------|------------|-------|
+| [api.ts (auth)](file:///d:/fundraising-fe/src/features/auth/api.ts) | `import("./mock.auth")` | `VITE_ENABLE_MOCKS === "true"` |
+| [donation.service.ts](file:///d:/fundraising-fe/src/services/donation.service.ts) | `mock.donations` | Same |
+| [payment.service.ts](file:///d:/fundraising-fe/src/services/payment.service.ts) | `mock.donations` | Same |
+| [campaign.public.ts](file:///d:/fundraising-fe/src/services/campaign.public.ts) | `mock.campaigns` | Same |
+
+> Since `VITE_ENABLE_MOCKS=false`, these won't execute. However, dynamic imports still include mock code in the bundle. For production, consider removing mock code entirely or using build-time tree shaking.
+
+---
+
+## 4️⃣ Prisma Schema Audit
+
+| Check | Status | Details |
+|-------|--------|---------|
+| Circular relations | ✅ None found | All relations are unidirectional with explicit FK |
+| Donation update via transaction | ✅ In [payment.repo.ts](file:///d:/fundraising-be/src/modules/payment/payment.repo.ts) | `$transaction` used for atomic Payment + Donation status update |
+| Index on `midtransOrderId` (Payment) | ✅ `@unique` on `orderId` and `transactionId` | Unique constraint creates implicit index |
+| Index on `campaignId` (Donation) | ✅ | `@@index([campaignId, status])` |
+| Index on `donorId` (Donation) | ✅ | `@@index([donorId])` |
+| Subscription vs User relation | ⚠️ Mismatch | `Subscription.userId @unique` (1:1) vs `User.subscription: Subscription[]` (1:N). Valid for upsert approach but prevents subscription history |
+| PaymentStatus enum | ⚠️ Note | Uses `PAID` (not `SUCCESS` as auditor prompt mentions) — this is fine, just noting the difference |
+
+---
+
+## 5️⃣ Staging Readiness Checklist
+
+| # | Check | Status | Blocking Fix Required |
+|---|-------|--------|----------------------|
+| 1 | Guest bisa bayar via Snap | ⚠️ | Fix FE axios instance import (R3) |
+| 2 | Webhook update status SUCCESS | ⚠️ | Add idempotency guard (R6) |
+| 3 | Status donation sinkron di dashboard | 🔴 | Fix `my-donations` auth middleware (R1) |
+| 4 | Refresh token stabil | ✅ | Interceptor logic is solid |
+| 5 | Tidak ada redirect loop | ✅ | `/auth/me` 401 properly skipped |
+| 6 | RBAC aman | 🔴 | Fix donation/subscription route auth (R1, R2) |
+| 7 | Cloudinary upload stabil | ✅ | Upload middleware configured |
+| 8 | Email OTP via Brevo terkirim | ✅ | Brevo API key configured |
+| 9 | Google login via Firebase verified | ✅ | Firebase Admin configured |
+| 10 | Neon connection pooling stabil | ✅ | Pooler URL in DATABASE_URL |
+| 11 | Campaign list shows ACTIVE | 🔴 | Fix default filter (R8) |
+| 12 | Auth only users create campaigns | ⚠️ | Add roleGuard (R14) |
+| 13 | Midtrans callbacks work in staging | 🔴 | De-hardcode URLs (R9) |
+| 14 | JWT_SECRET secure | 🔴 | Change from `123456` (R5) |
+
+---
+
+## Verification Plan
+
+### Automated Tests
+No existing test suites found in either project. After implementing the fixes:
+
+1. **Run TypeScript compilation** to catch type errors:
+   ```
+   cd d:\fundraising-be && npx tsc --noEmit
+   cd d:\fundraising-fe && npx tsc --noEmit
+   ```
+
+2. **Start backend server** and verify routes respond:
+   ```
+   cd d:\fundraising-be && npm run dev
+   ```
+
+3. **Start frontend** and verify pages load:
+   ```
+   cd d:\fundraising-fe && npm run dev
+   ```
+
+### Manual Verification (Browser-based)
+1. **Guest Donation Flow**: Navigate to `/explore` → click campaign → `/donation/checkout/:id` → fill guest form → submit → verify Snap popup opens
+2. **Auth Donation Flow**: Login → navigate to campaign → checkout → verify JWT is sent in payment request
+3. **Webhook Simulation**: Use Midtrans sandbox to trigger test webhook → verify donation status updates to PAID
+4. **RBAC Test**: Try accessing `PUT /api/v1/donations/:id` without auth → should get 401
+5. **Campaign List Test**: Visit `/explore` → verify only `ACTIVE` campaigns shown (not `PENDING_REVIEW`)
+
+### User Manual Verification Required
+- Deploying to staging to test Midtrans webhook with real server callback URL
+- Verifying Brevo email delivery
+- Verifying Google OAuth flow end-to-end

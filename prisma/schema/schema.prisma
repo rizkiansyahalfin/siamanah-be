@@ -1,0 +1,44 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum CampaignStatus {
+  DRAFT
+  PENDING_REVIEW
+  ACTIVE
+  REJECTED
+  SUSPENDED
+  FINISHED
+  ARCHIVED
+}
+
+enum FundraiserStatus {
+  DRAFT        
+  PENDING      
+  ACTIVE       
+  REJECTED     
+  COMPLETED   
+  EXPIRED      
+  CANCELLED    
+}
+
+enum PaymentStatus {
+  PENDING
+  PAID
+  EXPIRED
+  FAILED
+  REFUNDED
+}
+
+enum UserRole {
+  SUPERADMIN
+  ADMIN
+  FUNDRAISER
+  DONOR
+}
+
+

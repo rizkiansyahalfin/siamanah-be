@@ -1,0 +1,12 @@
+model CategoryAdmin {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  userId     String   @db.Uuid
+  categoryId String   @db.Uuid
+
+  user     User     @relation(fields: [userId], references: [id])
+  category Category @relation(fields: [categoryId], references: [id])
+
+  @@unique([userId, categoryId])
+
+  @@map("category_admins")
+}

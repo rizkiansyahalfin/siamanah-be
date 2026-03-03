@@ -1,0 +1,33 @@
+model User {
+  id                 String              @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  email              String              @unique
+  googleId           String?             @unique // 👈 Tambahkan ini untuk ID dari Firebase/Google
+  password           String?             // 👈 Jadikan opsional
+  fullName           String
+  phone              String?             @unique // 👈 Jadikan opsional
+  address            String?             // 👈 Jadikan opsional
+  birthDate          DateTime?           // 👈 Jadikan opsional
+  role               UserRole            @default(DONOR)
+  avatarUrl          String?
+  ktpNumber          String?             @unique
+  bankAccountNumber  String?
+  categoryId         String?             @db.Uuid
+  isVerified         Boolean             @default(false)
+  verifyToken        String?             @unique
+  createdAt          DateTime            @default(now())
+  updatedAt          DateTime            @default(now()) @updatedAt
+  deletedAt          DateTime?
+  
+  // Relasi tetap sama
+  category           Category?           @relation(fields: [categoryId], references: [id])
+  Fundraiser         Fundraiser[]
+  auditLogs          AuditLog[]
+  campaigns          Campaign[]
+  categoryAdmin      CategoryAdmin[]
+  donations          Donation[]
+  emailVerifications EmailVerification[]
+  notifications      Notification[]
+  refreshTokens      RefreshToken[]
+
+  @@map("users")
+}

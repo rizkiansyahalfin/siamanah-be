@@ -1,0 +1,16 @@
+model Fundraiser {
+  id            String           @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  title         String
+  description   String
+  targetAmount  Decimal          @db.Decimal(19, 2)
+  currentAmount Decimal           @default(0) @db.Decimal(19, 2)
+  status        FundraiserStatus @default(DRAFT)
+  userId        String           @db.Uuid
+  categoryId    String           @db.Uuid
+  createdAt     DateTime         @default(now())
+  updatedAt     DateTime         @updatedAt
+  categories    Category         @relation(fields: [categoryId], references: [id])
+  users         User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("fundraisers")
+}
